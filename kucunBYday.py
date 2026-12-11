@@ -716,17 +716,54 @@ def main():
     st.markdown("---")
     # ========== 新增：断货清单展示（放在红框位置） ==========
     stockout_df = view_df[view_df["状态"] == "断货"].copy()
+
     if len(stockout_df) > 0:
         st.markdown("### ⚠️ 断货预警清单")
+
         for _, row in stockout_df.iterrows():
             msku = row["MSKU"]
             name = row["品名"]
-            # 如果你把 sim 的 events 放进 view_df 的 "events" 字段，可以直接读；
-            # 如果 events 没有进 view_df，这里先展示基础信息，明细留在单点展开弹窗
-            st.error(f"【断货】{msku}｜{name}")
-            # 如果 events 已经存在在 row["events"]，可以继续循环输出事件：
-            # for evt in row["events"]:
-            #     st.write(f"- {evt['text']}，建议补货：{evt['suggest_qty']}")
+            events = row.get("events", [])
+
+            # 主标题用红色警告卡片，但内部事件用黑色文字
+            with st.container():
+                st.error(f"【断货】{msku}｜{name}")
+
+                if events:
+                    for evt in events:
+                        order_no = evt.get("order_no", "-")
+                        depletion = evt.get("depletion", "")
+                        shortage_days = evt.get("shortage_days", 0)
+                        suggest_qty = evt.get("suggest_qty", 0)
+
+                        # 日期格式按你页面统一处理
+                        if depletion and pd.notna(depletion):
+                            if hasattr(depletion, "strftime"):
+                                depletion_str = depletion.strftime("%Y/%m/%d")
+                            else:
+                                depletion_str = str(depletion)
+                        else:
+                            depletion_str = "-"
+
+                        # 基准日到预计断货日的天数
+                        base_date = pd.to_datetime(base)
+                        if depletion and pd.notna(depletion):
+                            depletion_date = pd.to_datetime(depletion)
+                            gap_days = int((depletion_date - base_date).days)
+                        else:
+                            gap_days = 0
+
+                        line = (
+                            f"- 第{order_no}次：产品预计断货时间：{depletion_str}，"
+                            f"距离目前断货天数为：{gap_days}，"
+                            f"缺货天数：{shortage_days}天，"
+                            f"建议补货数量：{suggest_qty}"
+                        )
+
+                        # 用 st.write 输出黑色字体，避免继承红底白字
+                        st.write(line)
+                else:
+                    st.write("- 暂无断货事件明细")
     else:
         st.success("✅ 当前筛选范围内没有断货 MSKU")
 

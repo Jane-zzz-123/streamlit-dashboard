@@ -511,7 +511,7 @@ def build_results(workbook, base_date, threshold, stock_mode, weights):
             "现有库存构成": stock_composition,
             "加权日均": (0.0 if daily_missing else round(daily, 2)),
             "日均缺失/为0": daily_missing,
-            "预计用完时间": depletion_date,
+            "FBA+AWD库存预计用完时间": depletion_date,
             "正常批次数": len(batches),
             "异常批次数": len(abnormal_sub),
             "断货次数": len(sim["events"]),
@@ -723,7 +723,7 @@ def main():
     )
     show_cols = [
         "MSKU", "店铺", "品名", "FBA库存", "可售", "海外仓可用",
-        "现有库存", "加权日均", "预计用完时间",
+        "现有库存", "加权日均", "FBA+AWD库存预计用完时间",
         "正常批次数", "正常批次在途数量",
         "异常批次数", "异常批次在途数量",
         "FBA+AWD+在途预计用完时间",

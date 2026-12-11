@@ -4,10 +4,10 @@ FBA库存与在途衔接看板
 =================================================================
 修改点：
 1. 移除本地文件上传，仅使用github远程数据源
-2. 基准日固定为运行当日today，不可选择历史日期
+2. 基准日固定为运行当日，不可选择历史日期，侧边栏动态展示真实日期
 3. 到货后库存固定reset重置模式：断货到货后库存=批次到货数量，缺口不结转
-4. 侧边栏增加口径文字说明，删除carry模式UI选项
-5. 适配3000+MSKU每日快照场景，元信息标注today+实际运行日期
+4. 侧边栏仅保留口径文字说明，全部交互控件删除；删除MSKU侧边筛选
+5. 适配3000+MSKU每日快照场景
 """
 import math
 from datetime import date, datetime
@@ -538,7 +538,6 @@ def build_results(workbook, base_date, threshold, stock_mode, weights):
         "sim_by_msku": sim_by_msku,
         "daily_by_msku": daily_by_msku,
         "meta": {
-            "base_date_tag": "today",
             "base_date_real": pd.Timestamp(base_date).normalize(),
             "threshold": threshold,
             "stock_mode": stock_mode,
@@ -563,8 +562,7 @@ def _download_excel_bundle(results):
         results["abnormal_df"].to_excel(writer, sheet_name="异常明细", index=False)
         meta = results.get("meta", {})
         meta_rows = [
-            ["基准日标记", meta.get("base_date_tag", "")],
-            ["实际运行日期", pd.Timestamp(meta.get("base_date_real")).date() if meta.get("base_date_real") is not None else ""],
+            ["基准日", pd.Timestamp(meta.get("base_date_real")).date() if meta.get("base_date_real") is not None else ""],
             ["异常阈值天数", meta.get("threshold", "")],
             ["库存口径", meta.get("stock_mode", "")],
             ["到货后库存口径", meta.get("arrival_mode_label", "")],
@@ -577,43 +575,33 @@ def _download_excel_bundle(results):
     return buf
 
 
-def _render_sidebar():
-    """渲染侧边栏参数，返回配置字典。全部口径文字说明，删除上传、删除日期选择，删除carry模式"""
+def _render_sidebar(base_date):
+    """渲染侧边栏：**仅标题+静态口径文字，无任何交互控件**"""
     if st is None:
         raise RuntimeError("Streamlit 未安装，无法渲染 UI。")
     st.sidebar.header("⚙️ 看板参数与口径说明")
-    st.sidebar.markdown("""
-> **基准日：today（程序运行当日，不支持历史回放）**
+    st.sidebar.markdown(f"""
+> **基准日：{base_date}（最新库存时间，不支持历史回放）**
 
-**📊日均加权计算口径**
+**📊日均加权计算口径【固定】**
 - 加权日均 = w28*近28天修正日均 + w14*近14天修正日均 + w7*近7天修正日均
-- 输入权重会自动归一化；权重总和<=0则自动等权1/3兜底
+- 固定权重：近28天=0.2 / 近14天=0.3 / 近7天=0.5
 
-**🚚在途货件判定口径**
-1. 运输时长>阈值天数 →标记异常
+**🚚在途货件判定口径【固定】**
+1. 运输时长>60天 →标记异常
 2. 预计到货时间等于基准日 →标记异常
 3. 异常货件**不参与库存衔接模拟**，不视作可接上库存
 
-**📦到货后库存模拟规则【固定】**
-> reset重置模式：
+**📦到货后库存模拟规则【固定 reset重置模式】**
 > 如果在本批到货前已经断货，货物抵达时库存直接设置为本批到货数量；
 > 断货期间损失的需求缺口不向后结转，从此新库存重新向后推演消耗。
+
+**📦库存计算口径【固定】**
+> 初始可用库存 = FBA库存 + 海外仓可用库存
 """)
-
-    st.sidebar.subheader("可调参数")
-    w28 = st.sidebar.number_input("近28天权重", min_value=0.0, max_value=10.0, value=DEFAULT_WEIGHTS[0], step=0.05)
-    w14 = st.sidebar.number_input("近14天权重", min_value=0.0, max_value=10.0, value=DEFAULT_WEIGHTS[1], step=0.05)
-    w7 = st.sidebar.number_input("近7天权重", min_value=0.0, max_value=10.0, value=DEFAULT_WEIGHTS[2], step=0.05)
-    weights, normalized = normalize_weights(w28, w14, w7)
-    if normalized:
-        st.sidebar.caption(f"原始权重和≠1，已归一化为：{weights[0]:.2f} / {weights[1]:.2f} / {weights[2]:.2f}")
-
-    threshold = st.sidebar.number_input("异常阈值（运输时长，天）", min_value=0, max_value=365, value=DEFAULT_THRESHOLD_DAYS, step=1)
-    stock_mode = st.sidebar.radio(
-        "库存口径",
-        [STOCK_MODE_FBA_OW, STOCK_MODE_FBA_ONLY],
-        help="默认口径：FBA库存+海外仓可用；可选仅FBA库存。",
-    )
+    weights = DEFAULT_WEIGHTS
+    threshold = DEFAULT_THRESHOLD_DAYS
+    stock_mode = STOCK_MODE_FBA_OW
     return {
         "weights": weights,
         "threshold": int(threshold),
@@ -658,9 +646,9 @@ def main():
         layout="wide",
     )
     st.title("📦 FBA库存与在途衔接看板")
-    st.caption("计算 FBA 库存 + 海外仓库存能否接上在途补货（FBA 在途 + 海外仓在途）｜基准日=今日")
-    cfg = _render_sidebar()
+    st.caption("计算 FBA 库存 + 海外仓库存能否接上在途补货（FBA 在途 + 海外仓在途）｜基准日=运行当日")
     base_date = date.today()
+    cfg = _render_sidebar(base_date)
 
     @st.cache_data(ttl=3600, show_spinner="正在加载 GitHub 数据…")
     def _load_github():
@@ -684,19 +672,9 @@ def main():
     events_df = results["events_df"]
     inbound_detail = results["inbound_detail_df"]
 
-    # ---------------- 侧边栏：MSKU 搜索 / 多选 ----------------
-    all_mskus = result_df["MSKU"].tolist()
-    keyword = st.sidebar.text_input("MSKU 关键词过滤", "")
-    if keyword:
-        filtered = [m for m in all_mskus if keyword in str(m)]
-    else:
-        filtered = all_mskus
-    selected_mskus = st.sidebar.multiselect(
-        "选择 MSKU（默认全选）",
-        options=filtered,
-        default=filtered,
-    )
-    view_df = result_df[result_df["MSKU"].isin(selected_mskus)].copy()
+    # 删除侧边MSKU筛选，直接使用全部数据
+    view_df = result_df.copy()
+
     # ---------------- 1) 顶部汇总指标卡 ----------------
     st.subheader("📊 汇总指标")
     n_total = len(view_df)
@@ -730,13 +708,13 @@ def main():
     st.subheader("📥 导出")
     excel_buf = _download_excel_bundle(results)
     st.download_button(
-        f"导出 Excel（基准日tag=today，实际日期{base_date}）",
+        f"导出 Excel，基准日:{base_date}",
         data=excel_buf,
         file_name=f"FBA库存在途衔接结果_{base_date}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
     st.markdown("---")
-    # ---------------- 3) 单 MSKU 下钻 ----------------
+    # ---------------- 3) 单 MSKU 下钻（页面主体selectbox，不属于侧边栏，保留） ----------------
     st.subheader("🔍 单 MSKU 下钻")
     drill_options = view_df["MSKU"].tolist()
     if drill_options:

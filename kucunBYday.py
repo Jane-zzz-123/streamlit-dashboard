@@ -695,7 +695,11 @@ def _render_chart(trace, events):
         yaxis_title="库存数量",
         height=380,
         margin=dict(l=20, r=20, t=40, b=20),
-        showlegend=False
+        showlegend=False,
+        xaxis=dict(
+            tickformat="%Y/%m/%d",
+            ticklabelmode="period"
+        )
     )
     st.plotly_chart(fig, use_container_width=True)
 

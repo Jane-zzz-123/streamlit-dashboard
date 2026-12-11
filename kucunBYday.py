@@ -323,6 +323,8 @@ def simulate_msku(stock0, daily, batches, base_date, arrival_mode=ARRIVAL_MODE_R
             "status": "日均缺失/为0",
             "trace": [{"date": base, "stock": float(stock0)}],
             "final_stock": float(stock0),
+            "normal_batch_qty_sum": 0,
+            "final_depletion_with_batches": None
         }
     # 不补货情况下的初始耗尽日：base + floor(stock0/daily)。
     depletion_initial = base + pd.Timedelta(days=int(math.floor(stock0 / daily)))
@@ -334,6 +336,8 @@ def simulate_msku(stock0, daily, batches, base_date, arrival_mode=ARRIVAL_MODE_R
             "status": "正常",
             "trace": [{"date": base, "stock": float(stock0)}],
             "final_stock": float(stock0),
+            "normal_batch_qty_sum": 0,
+            "final_depletion_with_batches": depletion_initial
         }
     stock = float(stock0)
     last_date = base
@@ -367,14 +371,26 @@ def simulate_msku(stock0, daily, batches, base_date, arrival_mode=ARRIVAL_MODE_R
             stock += qty
         last_date = arrival
         trace.append({"date": arrival, "stock": stock})
+
+    # 全部正常批次走完，继续消耗剩余库存，得到【FBA+AWD+在途预计用完时间】
+    if stock > 0 and np.isfinite(daily) and daily > 0:
+        final_depletion_with_batches = last_date + pd.Timedelta(days=int(math.floor(stock / daily)))
+    else:
+        final_depletion_with_batches = last_date
+
+    normal_batch_qty_sum = sum(b["qty"] for b in batches)
     status = "断货" if events else "正常"
+
     return {
         "events": events,
         "depletion_date": depletion_initial,
         "status": status,
         "trace": trace,
         "final_stock": stock,
+        "normal_batch_qty_sum": normal_batch_qty_sum,
+        "final_depletion_with_batches": final_depletion_with_batches
     }
+
 
 def max_sustainable_daily(stock0, batches, base_date):
     """假设在途全部按时到货且不断货，计算「可以接上的最大日均」。
@@ -470,6 +486,7 @@ def build_results(workbook, base_date, threshold, stock_mode, weights):
             [fba_sub[fba_sub["是否异常"]], ow_sub[ow_sub["是否异常"]]],
             ignore_index=True,
         )
+        abnormal_qty_sum = pd.to_numeric(abnormal_sub["数量"], errors="coerce").fillna(0).sum()
         batches = _batches_for_msku(batch_df, msku)
         sim = simulate_msku(stock0, daily, batches, base_date, arrival_mode=ARRIVAL_MODE_RESET)
         sim_by_msku[msku] = sim
@@ -500,6 +517,9 @@ def build_results(workbook, base_date, threshold, stock_mode, weights):
             "断货次数": len(sim["events"]),
             "最大可承接日均": max_daily_val,
             "状态": sim["status"],
+            "正常批次在途数量": sim["normal_batch_qty_sum"],
+            "异常批次在途数量": abnormal_qty_sum,
+            "FBA+AWD+在途预计用完时间": sim["final_depletion_with_batches"],
         })
         for ev in sim["events"]:
             event_rows.append({
@@ -704,7 +724,10 @@ def main():
     show_cols = [
         "MSKU", "店铺", "品名", "FBA库存", "可售", "海外仓可用",
         "现有库存", "加权日均", "预计用完时间",
-        "正常批次数", "异常批次数", "断货次数", "最大可承接日均", "状态",
+        "正常批次数", "正常批次在途数量",
+        "异常批次数", "异常批次在途数量",
+        "FBA+AWD+在途预计用完时间",
+        "断货次数", "最大可承接日均", "状态",
     ]
     st.dataframe(view_df[show_cols], use_container_width=True, height=360, hide_index=True)
     # ---------------- 导出按钮 ----------------

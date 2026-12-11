@@ -8,6 +8,7 @@ FBA库存与在途衔接看板
 3. 到货后库存固定reset重置模式：断货到货后库存=批次到货数量，缺口不结转
 4. 侧边栏仅保留口径文字说明，全部交互控件删除；删除MSKU侧边筛选
 5. 适配3000+MSKU每日快照场景
+6. 修复断货预警清单：使用返回的events_df，和单选店铺筛选联动
 """
 import math
 from datetime import date, datetime
@@ -524,6 +525,7 @@ def build_results(workbook, base_date, threshold, stock_mode, weights):
         for ev in sim["events"]:
             event_rows.append({
                 "MSKU": msku,
+                "店铺": shop,  # 新增这一行，用于筛选联动
                 "第N次": ev["order_no"],
                 "产品预计断货时间": ev["depletion"].normalize(),
                 "距离目前断货天数为": int((ev["depletion"].normalize() - pd.Timestamp(base_date).normalize()).days),
@@ -698,8 +700,10 @@ def main():
     # 执行过滤
     if selected_shop == "全部":
         view_df = result_df.copy()
+        filtered_events = events_df.copy()
     else:
         view_df = result_df[result_df["店铺"] == selected_shop].copy()
+        filtered_events = events_df[events_df["店铺"] == selected_shop].copy()
     # =================================
 
     # ---------------- 1) 顶部汇总指标卡 ----------------
@@ -714,44 +718,26 @@ def main():
     c2.metric("断货 MSKU 数", n_stockout)
     c3.metric("正常 MSKU 数", n_normal_msku)
     st.markdown("---")
-    # ========== 新增：断货清单展示（放在红框位置） ==========
+    # ========== 断货清单展示 ==========
     stockout_df = view_df[view_df["状态"] == "断货"].copy()
-
-    # ========== 这里修正：定义基准日，按你实际情况改 ==========
-    base_date = pd.to_datetime("today")
-    # 如果你本来就有基准日变量，换成：base_date = pd.to_datetime(你的基准日变量)
 
     if len(stockout_df) > 0:
         st.markdown("### ⚠️ 断货预警清单")
-
         for _, row in stockout_df.iterrows():
             msku = row["MSKU"]
             name = row["品名"]
-            events = row.get("events", [])
-            daily_avg = row.get("加权日均", 0)
-
+            daily_avg = row.get("加权日均", 0.0)
             st.error(f"【断货】{msku}｜{name}｜按照日均{daily_avg:.2f}")
 
-            if events:
-                for evt in events:
-                    order_no = evt.get("order_no", "-")
-                    depletion = evt.get("depletion")
-                    shortage_days = evt.get("shortage_days", 0)
-                    suggest_qty = evt.get("suggest_qty", 0)
-
-                    if depletion and pd.notna(depletion):
-                        depletion_date = pd.to_datetime(depletion)
-                        depletion_str = depletion_date.strftime("%Y/%m/%d")
-                        gap_days = int((depletion_date - base_date).days)
-                    else:
-                        depletion_str = "-"
-                        gap_days = 0
-
+            sub_events = filtered_events[filtered_events["MSKU"] == msku]
+            if len(sub_events) > 0:
+                for _, er in sub_events.iterrows():
+                    dep_date_str = er["产品预计断货时间"].strftime("%Y/%m/%d")
                     line = (
-                        f"- 第{order_no}次：产品预计断货时间：{depletion_str}，"
-                        f"距离目前断货天数为：{gap_days}，"
-                        f"缺货天数：{shortage_days}天，"
-                        f"建议补货数量：{suggest_qty}"
+                        f"- 第{er['第N次']}次：产品预计断货时间：{dep_date_str}，"
+                        f"距离目前断货天数为：{er['距离目前断货天数为']}，"
+                        f"缺货天数：{er['缺货天数']}天，"
+                        f"建议补货数量：{er['建议补货数量']}"
                     )
                     st.write(line)
             else:
@@ -799,7 +785,7 @@ def main():
         d4.metric("状态", row["状态"])
         # 断货事件逐条展示
         st.markdown("**断货事件**")
-        ev_sub = events_df[events_df["MSKU"] == drill_msku]
+        ev_sub = filtered_events[filtered_events["MSKU"] == drill_msku]
         if ev_sub.empty:
             st.info("该 MSKU 无断货事件。")
         else:

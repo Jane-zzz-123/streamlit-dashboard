@@ -294,29 +294,9 @@ def format_event(order_no, depletion, base_date, shortage_days, daily):
 
 
 def simulate_msku(stock0, daily, batches, base_date, arrival_mode=ARRIVAL_MODE_RESET):
-    """单 MSKU 衔接模拟。
-    参数
-    ----
-    stock0 : float
-        初始现有库存（按侧边栏库存口径计算后的结果）。
-    daily : float | None
-        加权日均；None / <=0 视为日均缺失/为0。
-    batches : list[dict]
-        正常批次列表（已按到货日升序），元素含 arrival / qty / source / orders。
-    base_date : 基准日
-    arrival_mode : str
-        到货后库存口径，固定reset：断货后到货库存重置为该批数量；
-    返回
-    ----
-    dict
-        events：事件字典列表（含格式化文案）；
-        depletion_date：不补货情况下的库存耗尽日（base + floor(stock0/daily)）；
-        status：正常 / 断货 / 日均缺失/为0 ；
-        trace：库存时间线（date, stock），用于绘图；
-        final_stock：最后一批到货后的库存。
-    """
+    """单 MSKU 衔接模拟（逐日 trace 版本）。"""
     base = pd.Timestamp(base_date).normalize()
-    # 日均缺失 / 为 0：不产生到货缺口型断货事件，单独标记风险，不伪造缺货天数。
+
     if daily is None or (not np.isfinite(daily)) or daily <= 0:
         return {
             "events": [],
@@ -327,9 +307,9 @@ def simulate_msku(stock0, daily, batches, base_date, arrival_mode=ARRIVAL_MODE_R
             "normal_batch_qty_sum": 0,
             "final_depletion_with_batches": None
         }
-    # 不补货情况下的初始耗尽日：base + floor(stock0/daily)。
+
     depletion_initial = base + pd.Timedelta(days=int(math.floor(stock0 / daily)))
-    # 无正常在途：不再单独标记状态，归为【正常】
+
     if not batches:
         return {
             "events": [],
@@ -340,44 +320,79 @@ def simulate_msku(stock0, daily, batches, base_date, arrival_mode=ARRIVAL_MODE_R
             "normal_batch_qty_sum": 0,
             "final_depletion_with_batches": depletion_initial
         }
+
     stock = float(stock0)
     last_date = base
     events = []
-    trace = [{"date": base, "stock": stock}]
-    for batch in batches:
-        arrival = batch["arrival"]
-        qty = batch["qty"]
-        elapsed = (arrival - last_date).days
-        demand = daily * elapsed
-        if stock < demand:
-            # 本批到货前发生断货。
-            depletion = last_date + pd.Timedelta(days=int(math.floor(stock / daily)))
-            shortage_days = int((arrival - depletion).days)
-            if shortage_days > 0:
+    trace = []
+
+    # 逐日推演：从基准日开始，到最后一批到货日结束；之后再补一段消耗
+    end_date = max(b["arrival"] for b in batches) if batches else base
+
+    # 1) 从基准日到最后一批到货日，逐日推演
+    day = base
+    while day <= end_date:
+        # 先扣当天销量
+        stock -= daily
+
+        # 判断是否断货
+        if stock < 0:
+            stock = 0
+
+        # 当天是否有到货
+        arrival_qty = sum(b["qty"] for b in batches if b["arrival"] == day)
+        if arrival_qty > 0:
+            if stock == 0:
+                # reset模式：断货后到货，库存重置为到货数量
+                stock = float(arrival_qty)
+            else:
+                stock += arrival_qty
+
+        trace.append({"date": day, "stock": stock})
+        day += pd.Timedelta(days=1)
+
+    # 2) 最后一批到货后，继续逐日消耗，直到库存为0或继续展示若干天
+    post_days = 30  # 可调整后续展示天数
+    for i in range(1, post_days + 1):
+        day = end_date + pd.Timedelta(days=i)
+        stock -= daily
+        if stock < 0:
+            stock = 0
+        trace.append({"date": day, "stock": stock})
+
+    # 3) 重新识别断货事件（按“库存由>0变为0”的时间点）
+    for i in range(1, len(trace)):
+        prev_stock = trace[i - 1]["stock"]
+        curr_stock = trace[i]["stock"]
+        dep_date = trace[i]["date"]
+
+        if prev_stock > 0 and curr_stock == 0:
+            # 找到最近下一批到货日
+            next_arrivals = [b["arrival"] for b in batches if b["arrival"] >= dep_date]
+            if next_arrivals:
+                arrival_date = min(next_arrivals)
+                shortage_days = int((arrival_date - dep_date).days)
                 suggest = int(math.ceil(shortage_days * daily - 1e-9))
+
                 events.append({
                     "order_no": len(events) + 1,
-                    "depletion": depletion,
+                    "depletion": dep_date,
                     "shortage_days": shortage_days,
                     "daily": daily,
                     "suggest_qty": suggest,
                     "suggest_qty_float": shortage_days * daily,
-                    "batch": batch,
-                    "text": format_event(len(events) + 1, depletion, base, shortage_days, daily),
+                    "text": format_event(len(events) + 1, dep_date, base, shortage_days, daily),
                 })
-            # 固定reset模式：断货到货，库存直接等于批次数量，缺口不结转
-            stock = float(qty)
-        else:
-            stock -= demand
-            stock += qty
-        last_date = arrival
-        trace.append({"date": arrival, "stock": stock})
 
-    # 全部正常批次走完，继续消耗剩余库存，得到【FBA+AWD+在途预计用完时间】
-    if stock > 0 and np.isfinite(daily) and daily > 0:
-        final_depletion_with_batches = last_date + pd.Timedelta(days=int(math.floor(stock / daily)))
+    final_stock = trace[-1]["stock"] if trace else stock
+    final_depletion_with_batches = None
+    if final_stock > 0:
+        final_depletion_with_batches = trace[-1]["date"]
     else:
-        final_depletion_with_batches = last_date
+        # 取第一次库存到0的日期
+        zero_points = [t["date"] for t in trace if t["stock"] == 0]
+        if zero_points:
+            final_depletion_with_batches = zero_points[0]
 
     normal_batch_qty_sum = sum(b["qty"] for b in batches)
     status = "断货" if events else "正常"
@@ -387,10 +402,11 @@ def simulate_msku(stock0, daily, batches, base_date, arrival_mode=ARRIVAL_MODE_R
         "depletion_date": depletion_initial,
         "status": status,
         "trace": trace,
-        "final_stock": stock,
+        "final_stock": final_stock,
         "normal_batch_qty_sum": normal_batch_qty_sum,
         "final_depletion_with_batches": final_depletion_with_batches
     }
+
 
 
 def max_sustainable_daily(stock0, batches, base_date):

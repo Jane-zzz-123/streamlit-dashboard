@@ -310,7 +310,7 @@ def simulate_msku(stock0, daily, batches, base_date, arrival_mode=ARRIVAL_MODE_R
     dict
         events：事件字典列表（含格式化文案）；
         depletion_date：不补货情况下的库存耗尽日（base + floor(stock0/daily)）；
-        status：正常 / 断货 / 日均缺失/为0 / 无正常在途；
+        status：正常 / 断货 / 日均缺失/为0 ；
         trace：库存时间线（date, stock），用于绘图；
         final_stock：最后一批到货后的库存。
     """
@@ -326,12 +326,12 @@ def simulate_msku(stock0, daily, batches, base_date, arrival_mode=ARRIVAL_MODE_R
         }
     # 不补货情况下的初始耗尽日：base + floor(stock0/daily)。
     depletion_initial = base + pd.Timedelta(days=int(math.floor(stock0 / daily)))
-    # 无正常在途：不产生到货缺口型事件，单独标记风险。
+    # 无正常在途：不再单独标记状态，归为【正常】
     if not batches:
         return {
             "events": [],
             "depletion_date": depletion_initial,
-            "status": "无正常在途",
+            "status": "正常",
             "trace": [{"date": base, "stock": float(stock0)}],
             "final_stock": float(stock0),
         }
@@ -375,7 +375,6 @@ def simulate_msku(stock0, daily, batches, base_date, arrival_mode=ARRIVAL_MODE_R
         "trace": trace,
         "final_stock": stock,
     }
-
 
 def max_sustainable_daily(stock0, batches, base_date):
     """假设在途全部按时到货且不断货，计算「可以接上的最大日均」。
@@ -671,25 +670,29 @@ def main():
     result_df = results["result_df"]
     events_df = results["events_df"]
     inbound_detail = results["inbound_detail_df"]
+    # ========== 店铺筛选器 ==========
+    shop_list_raw = sorted(result_df["店铺"].dropna().unique().tolist())
+    shop_options = ["全部"] + shop_list_raw
+    selected_shop = st.selectbox("店铺筛选", options=shop_options, index=0)
 
-    # 删除侧边MSKU筛选，直接使用全部数据
-    view_df = result_df.copy()
+    # 执行过滤
+    if selected_shop == "全部":
+        view_df = result_df.copy()
+    else:
+        view_df = result_df[result_df["店铺"] == selected_shop].copy()
+    # =================================
 
     # ---------------- 1) 顶部汇总指标卡 ----------------
     st.subheader("📊 汇总指标")
     n_total = len(view_df)
     n_stockout = int((view_df["状态"] == "断货").sum())
-    n_abnormal_rows = int(results["abnormal_df"].shape[0])
-    n_normal_batches = int(results["batches_df"].shape[0])
-    max_daily_series = pd.to_numeric(view_df["最大可承接日均"], errors="coerce").dropna()
-    max_daily_median = float(max_daily_series.median()) if not max_daily_series.empty else float("nan")
-    max_daily_max = float(max_daily_series.max()) if not max_daily_series.empty else float("nan")
-    c1, c2, c3, c4, c5 = st.columns(5)
+    n_normal_msku = int((view_df["状态"] == "正常").sum())
+
+    # 三列布局：分析MSKU数｜断货MSKU数｜正常MSKU数
+    c1, c2, c3 = st.columns(3)
     c1.metric("分析 MSKU 数", n_total)
-    c2.metric("发生断货 MSKU 数", n_stockout)
-    c3.metric("异常在途行数", n_abnormal_rows)
-    c4.metric("正常在途批次数", n_normal_batches)
-    c5.metric("最大可承接日均（中位 / 最大）", f"{max_daily_median:.2f} / {max_daily_max:.2f}")
+    c2.metric("断货 MSKU 数", n_stockout)
+    c3.metric("正常 MSKU 数", n_normal_msku)
     st.markdown("---")
     # ---------------- 2) MSKU 结果明细表 ----------------
     meta = results["meta"]

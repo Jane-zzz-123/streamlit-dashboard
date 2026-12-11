@@ -631,30 +631,58 @@ def _render_sidebar(base_date):
 
 
 def _render_chart(trace, events):
-    """用 plotly 画库存消耗与到货时间线。"""
+    """用 plotly 画库存消耗与到货时间线。
+    时序：先消耗下降，到货后向上跳升；断货红色标记+箭头标注
+    """
     import plotly.graph_objects as go
     fig = go.Figure()
     dates = [t["date"] for t in trace]
     stocks = [t["stock"] for t in trace]
-    # 库存阶梯线
+
+    # 库存阶梯线：vh = 先垂直变化，再水平延续（符合：先消耗，到货抬升）
     fig.add_trace(go.Scatter(
-        x=dates, y=stocks, mode="lines+markers", name="库存",
-        line=dict(shape="hv", color="#2E8B57"),
+        x=dates,
+        y=stocks,
+        mode="lines+markers",
+        name="库存",
+        line=dict(shape="vh", color="#2E8B57"),
+        hovertemplate="日期: %{x}<br>库存: %{y}<extra></extra>"
     ))
-    # 断货点标注
+
+    # 断货事件：红色叉号 + 箭头注释
     for ev in events:
+        dep_date = ev["depletion"]
+        order_no = ev["order_no"]
+        # 标记点
         fig.add_trace(go.Scatter(
-            x=[ev["depletion"]], y=[0], mode="markers+text",
-            name=f"第{ev['order_no']}次断货",
+            x=[dep_date],
+            y=[0],
+            mode="markers",
             marker=dict(color="#DC143C", size=12, symbol="x"),
-            text=[f"第{ev['order_no']}次断货"], textposition="top center",
+            showlegend=False
         ))
+        # 箭头文字标注
+        fig.add_annotation(
+            x=dep_date,
+            y=0,
+            text=f"第{order_no}次断货",
+            showarrow=True,
+            arrowhead=2,
+            arrowcolor="#DC143C",
+            font=dict(color="#DC143C"),
+            yshift=10
+        )
+
     fig.update_layout(
         title="库存消耗与到货时间线",
-        xaxis_title="日期", yaxis_title="库存数量",
-        height=380, margin=dict(l=20, r=20, t=40, b=20),
+        xaxis_title="日期",
+        yaxis_title="库存数量",
+        height=380,
+        margin=dict(l=20, r=20, t=40, b=20),
+        showlegend=False
     )
     st.plotly_chart(fig, use_container_width=True)
+
 
 
 def main():
@@ -773,7 +801,7 @@ def main():
     )
     st.markdown("---")
     # ---------------- 3) 单 MSKU 下钻（页面主体selectbox，不属于侧边栏，保留） ----------------
-    # ---------------- 3) 单 MSKU 下钻 修正版 ----------------
+    # ---------------- 3) 单 MSKU 下钻 ----------------
     st.subheader("🔍 单 MSKU 下钻")
     drill_df = view_df.copy()
     if not drill_df.empty:
@@ -823,14 +851,21 @@ def main():
                         f"  浮点理论补货量：{ev.get('建议补货数量(浮点理论值)', '')}"
                     )
 
-            # 在途明细
+            # 在途明细：正常在前按到货时间升序，异常放后面
             st.markdown("**在途明细**")
             detail_sub = inbound_detail[inbound_detail["MSKU"] == drill_msku].copy()
+            detail_sub["到货时间"] = pd.to_datetime(detail_sub["到货时间"], errors="coerce")
+            df_normal = detail_sub[detail_sub["异常原因"] == "正常"].sort_values("到货时间", ascending=True)
+            df_abnormal = detail_sub[detail_sub["异常原因"] != "正常"].sort_values("到货时间", ascending=True)
+            detail_sub_sorted = pd.concat([df_normal, df_abnormal], ignore_index=True)
+
             detail_cols = [
                 "来源", "单号", "数量", "发货时间", "到货时间",
                 "运输时长(天)", "异常原因", "是否参与衔接",
             ]
-            st.dataframe(detail_sub[detail_cols], use_container_width=True, height=260, hide_index=True)
+            st.dataframe(detail_sub_sorted[detail_cols], use_container_width=True, height=260, hide_index=True)
+
+            # 库存时间线（这里依赖你内部 sim trace 和 _render_chart 实现）
             sim = results["sim_by_msku"][drill_msku]
             _render_chart(sim["trace"], sim["events"])
     else:

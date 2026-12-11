@@ -714,6 +714,23 @@ def main():
     c2.metric("断货 MSKU 数", n_stockout)
     c3.metric("正常 MSKU 数", n_normal_msku)
     st.markdown("---")
+    # ========== 新增：断货清单展示（放在红框位置） ==========
+    stockout_df = view_df[view_df["状态"] == "断货"].copy()
+    if len(stockout_df) > 0:
+        st.markdown("### ⚠️ 断货预警清单")
+        for _, row in stockout_df.iterrows():
+            msku = row["MSKU"]
+            name = row["品名"]
+            # 如果你把 sim 的 events 放进 view_df 的 "events" 字段，可以直接读；
+            # 如果 events 没有进 view_df，这里先展示基础信息，明细留在单点展开弹窗
+            st.error(f"【断货】{msku}｜{name}")
+            # 如果 events 已经存在在 row["events"]，可以继续循环输出事件：
+            # for evt in row["events"]:
+            #     st.write(f"- {evt['text']}，建议补货：{evt['suggest_qty']}")
+    else:
+        st.success("✅ 当前筛选范围内没有断货 MSKU")
+
+    st.markdown("---")
     # ---------------- 2) MSKU 结果明细表 ----------------
     meta = results["meta"]
     st.subheader("📋 MSKU 结果明细")

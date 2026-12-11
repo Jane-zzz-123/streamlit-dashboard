@@ -773,13 +773,12 @@ def main():
     )
     st.markdown("---")
     # ---------------- 3) 单 MSKU 下钻（页面主体selectbox，不属于侧边栏，保留） ----------------
-    # ---------------- 3) 单 MSKU 下钻（页面主体selectbox，不属于侧边栏，保留） ----------------
+    # ---------------- 3) 单 MSKU 下钻 修正版 ----------------
     st.subheader("🔍 单 MSKU 下钻")
     drill_df = view_df.copy()
     if not drill_df.empty:
-        # 1. 搜索框：支持按MSKU / 品名关键词查找
+        # 搜索框：MSKU / 品名模糊过滤
         search_keyword = st.text_input("🔎 搜索 MSKU / 品名", placeholder="输入MSKU编号或品名关键词过滤")
-        # 关键词过滤可选列表
         if search_keyword.strip():
             kw = search_keyword.strip()
             drill_df = drill_df[
@@ -790,7 +789,7 @@ def main():
         if drill_df.empty:
             st.warning("未匹配到包含关键词的 MSKU。")
         else:
-            # 构造下拉选项：MSKU｜品名，保留编号映射
+            # 下拉选项：MSKU｜品名
             option_map = {
                 f"{row['MSKU']}｜{row['品名']}": row["MSKU"]
                 for _, row in drill_df.iterrows()
@@ -799,21 +798,20 @@ def main():
             selected_label = st.selectbox(
                 "选择 MSKU",
                 options=option_labels,
-                index=0,
-                searchable=True  # 低版本Streamlit会自动忽略该参数，顶部输入框已兜底过滤
+                index=0
             )
             drill_msku = option_map[selected_label]
             row = view_df[view_df["MSKU"] == drill_msku].iloc[0]
 
-            # 2. 筛选器下方展示当前选中 MSKU + 品名
+            # 展示当前选中
             st.markdown(f"**当前选中：{row['MSKU']}｜{row['品名']}**")
             d1, d2, d3, d4 = st.columns(4)
-            d1.metric("现有库存", row["现有库存"], help=f"构成：{row['现有库存构成']}")
+            d1.metric("现有库存", row["现有库存"], help=f"构成：{row.get('现有库存构成', '')}")
             d2.metric("加权日均", row["加权日均"])
             d3.metric("断货次数", row["断货次数"])
             d4.metric("状态", row["状态"])
 
-            # 断货事件逐条展示
+            # 断货事件
             st.markdown("**断货事件**")
             ev_sub = filtered_events[filtered_events["MSKU"] == drill_msku]
             if ev_sub.empty:
@@ -822,10 +820,10 @@ def main():
                 for _, ev in ev_sub.iterrows():
                     st.markdown(f"- {ev['事件文案']}")
                     st.caption(
-                        f"  浮点理论补货量：{ev['建议补货数量(浮点理论值)']}"
+                        f"  浮点理论补货量：{ev.get('建议补货数量(浮点理论值)', '')}"
                     )
 
-            # 该 MSKU 在途明细（正常+异常）
+            # 在途明细
             st.markdown("**在途明细**")
             detail_sub = inbound_detail[inbound_detail["MSKU"] == drill_msku].copy()
             detail_cols = [

@@ -3571,11 +3571,20 @@ def main():
 
                 df_high_storage_risk["滞销数量清完天数"] = df_high_storage_risk.apply(calc_clear_days, axis=1)
 
-                # 计算建议：不再判断7天日均是否为0，统一按14天清完目标算日均
+                # 计算建议：区分三种情况
                 def calc_suggest(row):
                     stock = row["滞销库存合计"]
-                    target_daily = stock / 14
-                    return f"需提升日均至 {target_daily:.2f}，14天内清完这批滞销库存"
+                    d7 = row["7天日均"]
+                    days = row["滞销数量清完天数"]
+                    if pd.isna(days):
+                        # 7天日均为0，无法测算清完天数，强制按14天目标
+                        target_daily = stock / 14
+                        return f"需提升日均至 {target_daily:.2f}，14天内清完这批滞销库存"
+                    if days <= 14:
+                        return f"维持现有7天日均：{d7:.2f} 即可"
+                    else:
+                        target_daily = stock / 14
+                        return f"需提升日均至 {target_daily:.2f}，14天内清完这批滞销库存"
 
                 df_high_storage_risk["建议"] = df_high_storage_risk.apply(calc_suggest, axis=1)
 
@@ -3591,7 +3600,13 @@ def main():
                             "<span style='color:#666;font-weight:bold;'>无上周数据</span>"
                         )
                     diff = curr - prev
-                    # 环比颜色
+                    # 上周0、本周有库存 → 新增
+                    if prev == 0 and curr > 0:
+                        return (
+                            "<span style='color:#DC143C;font-weight:bold;'>新增 (上周合计：0)</span>",
+                            "<span style='color:#DC143C;font-weight:bold;'>新增</span>"
+                        )
+                    # 环比颜色与状态
                     if diff > 0:
                         change_color = "#DC143C"
                         status_text = "恶化"
@@ -3602,7 +3617,7 @@ def main():
                         status_color = "#666"
                     else:
                         change_color = "#2E8B57"
-                        status_text = "变好"
+                        status_text = "改善"
                         status_color = "#2E8B57"
 
                     sign = "+" if diff > 0 else ""

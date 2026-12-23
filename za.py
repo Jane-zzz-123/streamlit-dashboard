@@ -3536,10 +3536,18 @@ def main():
                 df_high_storage_risk = df[df["滞销库存合计"] > 0].copy()
 
                 # 和上方产品列表保持一致：取出当前选中店铺的上周数据
+                # 取当前登录账号允许的店铺列表（和权限逻辑对齐）
+                allowed_stores = st.session_state.get("allowed_stores")
                 prev_store_data = pd.DataFrame()
                 if prev_data_full is not None and not prev_data_full.empty:
-                    prev_store_data = prev_data_full[prev_data_full["店铺"] == selected_store].copy()
-                    # 【重点：在本段内兜底这两列，不改动外面函数】
+                    if allowed_stores is None:
+                        # admin：允许全部店铺，不过滤
+                        prev_store_data = prev_data_full.copy()
+                    else:
+                        # 普通运营：只保留权限内店铺
+                        prev_store_data = prev_data_full[prev_data_full["店铺"].isin(allowed_stores)].copy()
+
+                    # 兜底两列库龄字段
                     for col in ["181-270天库龄数量", "大于270天库龄数量"]:
                         if col not in prev_store_data.columns:
                             prev_store_data[col] = 0

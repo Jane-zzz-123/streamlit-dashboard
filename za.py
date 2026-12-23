@@ -3548,13 +3548,10 @@ def main():
                 prev_store_data = pd.DataFrame()
                 if prev_data_full is not None and not prev_data_full.empty:
                     if allowed_stores is None:
-                        # admin：允许全部店铺，不过滤
                         prev_store_data = prev_data_full.copy()
                     else:
-                        # 普通运营：只保留权限内店铺
                         prev_store_data = prev_data_full[prev_data_full["店铺"].isin(allowed_stores)].copy()
 
-                    # 兜底两列库龄字段
                     for col in ["181-270天库龄数量", "大于270天库龄数量"]:
                         if col not in prev_store_data.columns:
                             prev_store_data[col] = 0
@@ -3564,12 +3561,11 @@ def main():
                             prev_store_data["181-270天库龄数量"] + prev_store_data["大于270天库龄数量"]
                     )
 
-                # 构建【店铺+MSKU】复合key映射，防止跨店铺串号
                 prev_map = {}
                 if not prev_store_data.empty:
                     prev_map = prev_store_data.set_index(["店铺", "MSKU"])["上周滞销库存合计"].to_dict()
 
-                # 计算：滞销数量清完天数（7天日均为0时天数无法测算，返回None）
+                # 计算：滞销数量清完天数
                 def calc_clear_days(row):
                     d7 = row["7天日均"]
                     stock = row["滞销库存合计"]
@@ -3579,13 +3575,12 @@ def main():
 
                 df_high_storage_risk["滞销数量清完天数"] = df_high_storage_risk.apply(calc_clear_days, axis=1)
 
-                # 计算建议：区分三种情况
+                # 计算建议
                 def calc_suggest(row):
                     stock = row["滞销库存合计"]
                     d7 = row["7天日均"]
                     days = row["滞销数量清完天数"]
                     if pd.isna(days):
-                        # 7天日均为0，无法测算清完天数，强制按14天目标
                         target_daily = stock / 14
                         return f"需提升日均至 {target_daily:.2f}，14天内清完这批滞销库存"
                     if days <= 14:
@@ -3596,25 +3591,26 @@ def main():
 
                 df_high_storage_risk["建议"] = df_high_storage_risk.apply(calc_suggest, axis=1)
 
-                # 计算：滞销数量与上周对比变化 + 库龄清除状态
+                # 计算环比 + 状态（同时输出纯文本状态用于汇总）
                 def calc_week_change(row):
                     key = (row["店铺"], row["MSKU"])
                     curr = row["滞销库存合计"]
                     prev = prev_map.get(key)
-                    # 无上周数据分支
                     if prev is None:
                         return (
                             "<span style='color:#666;font-weight:bold;'>无上周数据</span>",
-                            "<span style='color:#666;font-weight:bold;'>无上周数据</span>"
+                            "<span style='color:#666;font-weight:bold;'>无上周数据</span>",
+                            "无上周数据",
+                            curr, 0
                         )
                     diff = curr - prev
-                    # 上周0、本周有库存 → 新增
                     if prev == 0 and curr > 0:
                         return (
                             "<span style='color:#DC143C;font-weight:bold;'>新增 (上周合计：0)</span>",
-                            "<span style='color:#DC143C;font-weight:bold;'>新增</span>"
+                            "<span style='color:#DC143C;font-weight:bold;'>新增</span>",
+                            "新增",
+                            curr, 0
                         )
-                    # 环比颜色与状态
                     if diff > 0:
                         change_color = "#DC143C"
                         status_text = "恶化"
@@ -3630,14 +3626,19 @@ def main():
 
                     sign = "+" if diff > 0 else ""
                     change_text = f"<span style='color:{change_color};font-weight:bold;'>{sign}{int(diff)} (上周合计：{int(prev)})</span>"
-                    status_text = f"<span style='color:{status_color};font-weight:bold;'>{status_text}</span>"
-                    return change_text, status_text
+                    status_html = f"<span style='color:{status_color};font-weight:bold;'>{status_text}</span>"
+                    return change_text, status_html, status_text, curr, prev
 
                 change_result = df_high_storage_risk.apply(calc_week_change, axis=1, result_type="expand")
                 df_high_storage_risk["滞销数量与上周对比变化"] = change_result[0]
                 df_high_storage_risk["库龄清除状态"] = change_result[1]
+                # 汇总用辅助列（纯数值/纯文本，不进展示表格）
+                df_high_storage_risk["_状态纯文本"] = change_result[2]
+                df_high_storage_risk["_本周合计"] = change_result[3]
+                df_high_storage_risk["_上周合计"] = change_result[4]
+                df_high_storage_risk["_环比差值"] = df_high_storage_risk["_本周合计"] - df_high_storage_risk[
+                    "_上周合计"]
 
-                # 你指定的最终展示列
                 display_cols_high = [
                     "店铺", "MSKU", "品名", "记录时间",
                     "日均", "7天日均", "14天日均", "28天日均",
@@ -3657,13 +3658,11 @@ def main():
                     end_idx_high = min(start_idx_high + page_size_high, total_rows_high)
                     paginated_high = table_data_high.iloc[start_idx_high:end_idx_high].copy()
 
-                    # 日期格式化
                     date_cols_high = ["记录时间"]
                     for c in date_cols_high:
                         if c in paginated_high.columns:
                             paginated_high[c] = pd.to_datetime(paginated_high[c]).dt.strftime("%Y-%m-%d")
 
-                    # 对清完天数着色
                     if "滞销数量清完天数" in paginated_high.columns:
                         def fmt_days(val):
                             if pd.isna(val):
@@ -3675,7 +3674,6 @@ def main():
 
                         paginated_high["滞销数量清完天数"] = paginated_high["滞销数量清完天数"].apply(fmt_days)
 
-                    # =========【外层滚动容器 + 浅橙背景区分表格】=========
                     table_html_raw = paginated_high.to_html(escape=False, index=False)
                     scroll_wrapper = '''
                     <div style="overflow-x:auto; padding:10px; background-color:#fff8e8; border-radius:8px; border:1px solid #ffddaa;">
@@ -3683,8 +3681,7 @@ def main():
                     </div>
                     '''.format(table_content=table_html_raw)
                     st.markdown(scroll_wrapper, unsafe_allow_html=True)
-                    # =============================================================
-                    # 分页按钮（完全独立，key加high_risk避免冲突）
+
                     colh1, colh2, colh3 = st.columns([1, 2, 1])
                     with colh1:
                         if page_high > 1:
@@ -3699,17 +3696,70 @@ def main():
                                 st.session_state["high_risk_table_page"] += 1
                                 st.rerun()
 
-                    # ✨导出【全部高风险数据】，导出时清除html标签，csv干净
-                    csv_export = table_data_high.copy()
+                    # ====================== 多Sheet Excel导出核心逻辑 ======================
+                    import io
+                    from openpyxl import Workbook
+
+                    # 1. 产品明细Sheet：剥离HTML标签
+                    csv_detail = table_data_high.copy()
                     for col in ["滞销数量与上周对比变化", "库龄清除状态"]:
-                        if col in csv_export.columns:
-                            csv_export[col] = csv_export[col].str.replace(r"<[^>]+>", "", regex=True)
-                    csv_high_full = csv_export.to_csv(index=False, encoding="utf-8-sig")
+                        if col in csv_detail.columns:
+                            csv_detail[col] = csv_detail[col].str.replace(r"<[^>]+>", "", regex=True)
+                    # 日期格式化
+                    for col in ["记录时间"]:
+                        if col in csv_detail.columns:
+                            csv_detail[col] = pd.to_datetime(csv_detail[col]).dt.strftime("%Y-%m-%d")
+
+                    # 2. 汇总计算辅助函数：按状态分组统计
+                    status_list = ["新增", "改善", "不变", "恶化"]
+
+                    def build_summary_df(group_df, group_col_name=None):
+                        rows = []
+                        # 整体汇总行
+                        row = {}
+                        if group_col_name:
+                            row[group_col_name] = group_df.name
+                        row["SKU个数"] = len(group_df)
+                        row["高库龄汇总数量"] = int(group_df["_本周合计"].sum())
+                        row["滞销数量与上周对比变化"] = int(group_df["_环比差值"].sum())
+                        # 分状态统计
+                        for status in status_list:
+                            status_df = group_df[group_df["_状态纯文本"] == status]
+                            row[f"{status}-SKU个数"] = len(status_df)
+                            row[f"{status}-高库龄汇总数量"] = int(status_df["_本周合计"].sum())
+                            row[f"{status}-滞销数量与上周对比变化"] = int(status_df["_环比差值"].sum())
+                        rows.append(row)
+                        return pd.DataFrame(rows)
+
+                    # 3. 店铺维度Sheet
+                    if "店铺" in df_high_storage_risk.columns:
+                        store_summary = df_high_storage_risk.groupby("店铺", group_keys=False).apply(
+                            lambda x: build_summary_df(x, "店铺"), include_groups=False
+                        ).reset_index(drop=True)
+                    else:
+                        store_summary = pd.DataFrame()
+
+                    # 4. 整体维度Sheet
+                    overall_summary = build_summary_df(df_high_storage_risk)
+                    # 整体维度去掉店铺列
+                    overall_summary = overall_summary.drop(columns=[c for c in overall_summary.columns if c == "店铺"],
+                                                           errors="ignore")
+
+                    # 写入Excel到内存
+                    output = io.BytesIO()
+                    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+                        csv_detail.to_excel(writer, sheet_name="产品明细", index=False)
+                        if not store_summary.empty:
+                            store_summary.to_excel(writer, sheet_name="店铺维度汇总", index=False)
+                        overall_summary.to_excel(writer, sheet_name="整体维度汇总", index=False)
+                    output.seek(0)
+
+                    # 下载按钮（Excel格式）
                     st.download_button(
                         label="🟠下载181天及以上库龄风险SKU列表（全部）",
-                        data=csv_high_full,
-                        file_name="181天及以上库龄风险SKU.csv",
-                        mime="text/csv",
+                        data=output,
+                        file_name="181天及以上库龄风险SKU.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         key="download_high_risk"
                     )
                 else:

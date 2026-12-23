@@ -3535,7 +3535,6 @@ def main():
                 # 筛选：合计>0
                 df_high_storage_risk = df[df["滞销库存合计"] > 0].copy()
 
-                # 和上方产品列表保持一致：取出当前选中店铺的上周数据
                 # 取当前登录账号允许的店铺列表（和权限逻辑对齐）
                 allowed_stores = st.session_state.get("allowed_stores")
                 prev_store_data = pd.DataFrame()
@@ -3562,7 +3561,7 @@ def main():
                 if not prev_store_data.empty:
                     prev_map = prev_store_data.set_index(["店铺", "MSKU"])["上周滞销库存合计"].to_dict()
 
-                # 计算：滞销数量清完天数
+                # 计算：滞销数量清完天数（7天日均为0时天数无法测算，返回None）
                 def calc_clear_days(row):
                     d7 = row["7天日均"]
                     stock = row["滞销库存合计"]
@@ -3572,52 +3571,55 @@ def main():
 
                 df_high_storage_risk["滞销数量清完天数"] = df_high_storage_risk.apply(calc_clear_days, axis=1)
 
-                # 计算建议
+                # 计算建议：不再判断7天日均是否为0，统一按14天清完目标算日均
                 def calc_suggest(row):
-                    days = row["滞销数量清完天数"]
                     stock = row["滞销库存合计"]
-                    if pd.isna(days):
-                        return "7天日均为0，无法测算，请评估清货"
-                    if days > 14:
-                        target_daily = stock / 14
-                        return f"需提升日均至 {target_daily:.2f}，14天内清完这批滞销库存"
-                    else:
-                        return "维持现有7天日均即可"
+                    target_daily = stock / 14
+                    return f"需提升日均至 {target_daily:.2f}，14天内清完这批滞销库存"
 
                 df_high_storage_risk["建议"] = df_high_storage_risk.apply(calc_suggest, axis=1)
-                # 调试输出
-                st.write("上周店铺数据行数：", len(prev_store_data))
-                st.write("上周匹配到的 (店铺,MSKU) 数量：", len(prev_map))
-                # 抽查一条示例
-                st.write(prev_store_data.head(10))
 
-                # 计算：滞销数量与上周对比变化
+                # 计算：滞销数量与上周对比变化 + 库龄清除状态
                 def calc_week_change(row):
                     key = (row["店铺"], row["MSKU"])
                     curr = row["滞销库存合计"]
                     prev = prev_map.get(key)
+                    # 无上周数据分支
                     if prev is None:
-                        return "<span style='color:#666;font-weight:bold;'>无上周数据</span>"
+                        return (
+                            "<span style='color:#666;font-weight:bold;'>无上周数据</span>",
+                            "<span style='color:#666;font-weight:bold;'>无上周数据</span>"
+                        )
                     diff = curr - prev
-                    if prev == 0:
-                        if curr > 0:
-                            return "<span style='color:#DC143C;font-weight:bold;'>新增</span>"
-                        else:
-                            return "<span style='color:#666;font-weight:bold;'>不变</span>"
-                    pct = diff / prev * 100
-                    color = "#DC143C" if diff > 0 else "#2E8B57" if diff < 0 else "#666"
-                    sign = "+" if diff > 0 else ""
-                    pct_sign = "+" if pct > 0 else ""
-                    return f"<span style='color:{color};font-weight:bold;'>{sign}{int(diff)} ({pct_sign}{pct:.1f}%)</span>"
+                    # 环比颜色
+                    if diff > 0:
+                        change_color = "#DC143C"
+                        status_text = "恶化"
+                        status_color = "#DC143C"
+                    elif diff == 0:
+                        change_color = "#666"
+                        status_text = "不变"
+                        status_color = "#666"
+                    else:
+                        change_color = "#2E8B57"
+                        status_text = "变好"
+                        status_color = "#2E8B57"
 
-                df_high_storage_risk["滞销数量与上周对比变化"] = df_high_storage_risk.apply(calc_week_change, axis=1)
+                    sign = "+" if diff > 0 else ""
+                    change_text = f"<span style='color:{change_color};font-weight:bold;'>{sign}{int(diff)} (上周合计：{int(prev)})</span>"
+                    status_text = f"<span style='color:{status_color};font-weight:bold;'>{status_text}</span>"
+                    return change_text, status_text
+
+                change_result = df_high_storage_risk.apply(calc_week_change, axis=1, result_type="expand")
+                df_high_storage_risk["滞销数量与上周对比变化"] = change_result[0]
+                df_high_storage_risk["库龄清除状态"] = change_result[1]
 
                 # 你指定的最终展示列
                 display_cols_high = [
                     "店铺", "MSKU", "品名", "记录时间",
                     "日均", "7天日均", "14天日均", "28天日均",
                     "90-180天库龄数量", "181-270天库龄数量", "大于270天库龄数量",
-                    "滞销数量清完天数", "建议", "滞销数量与上周对比变化"
+                    "滞销数量清完天数", "建议", "滞销数量与上周对比变化", "库龄清除状态"
                 ]
                 available_cols_high = [col for col in display_cols_high if col in df_high_storage_risk.columns]
                 table_data_high = df_high_storage_risk[available_cols_high].copy()
@@ -3638,7 +3640,7 @@ def main():
                         if c in paginated_high.columns:
                             paginated_high[c] = pd.to_datetime(paginated_high[c]).dt.strftime("%Y-%m-%d")
 
-                    # 对清完天数着色（可选，方便一眼识别风险）
+                    # 对清完天数着色
                     if "滞销数量清完天数" in paginated_high.columns:
                         def fmt_days(val):
                             if pd.isna(val):
@@ -3676,9 +3678,9 @@ def main():
 
                     # ✨导出【全部高风险数据】，导出时清除html标签，csv干净
                     csv_export = table_data_high.copy()
-                    if "滞销数量与上周对比变化" in csv_export.columns:
-                        csv_export["滞销数量与上周对比变化"] = csv_export["滞销数量与上周对比变化"].str.replace(
-                            r"<[^>]+>", "", regex=True)
+                    for col in ["滞销数量与上周对比变化", "库龄清除状态"]:
+                        if col in csv_export.columns:
+                            csv_export[col] = csv_export[col].str.replace(r"<[^>]+>", "", regex=True)
                     csv_high_full = csv_export.to_csv(index=False, encoding="utf-8-sig")
                     st.download_button(
                         label="🟠下载181天及以上库龄风险SKU列表（全部）",

@@ -3514,8 +3514,8 @@ def main():
                     textfont=dict(size=10, weight="bold")
                 )
                 st.plotly_chart(fig_combined, use_container_width=True)
-            # ============【完全新增，原有代码不动】🔴 高长期仓储费风险SKU（大于270天库龄数量 > 0，建议立即清货/弃置） ============
-            st.subheader("🔴 高长期仓储费风险SKU（大于270天库龄数量 > 0，建议立即清货/弃置）")
+            # ============【完全新增，原有代码不动】🟠 高库龄风险SKU（181天及以上库龄数量 > 0，建议评估清货/调整】 ============
+            st.subheader("🟠 高库龄风险SKU（181天及以上库龄数量 > 0，建议评估清货/调整）")
             # 独立分页变量，不和老代码冲突
             if "high_risk_table_page" not in st.session_state:
                 st.session_state["high_risk_table_page"] = 1
@@ -3524,20 +3524,47 @@ def main():
             if current_data_full is None or current_data_full.empty:
                 st.info("当前无数据")
             else:
-                # 筛选数据，fillna(0) 防止NaN造成筛选失效
-                df_high_storage_risk = current_data_full[current_data_full["大于270天库龄数量"].fillna(0) > 0].copy()
+                df = current_data_full.copy()
+                # fillna 防止空值计算异常
+                df["181-270天库龄数量"] = df["181-270天库龄数量"].fillna(0)
+                df["大于270天库龄数量"] = df["大于270天库龄数量"].fillna(0)
+                df["7天日均"] = df["7天日均"].fillna(0)
 
-                # 和产品列表完全一样的显示列（复制原有display_cols）
+                # 滞销库存合计：181~270 + >270
+                df["滞销库存合计"] = df["181-270天库龄数量"] + df["大于270天库龄数量"]
+                # 筛选：合计>0
+                df_high_storage_risk = df[df["滞销库存合计"] > 0].copy()
+
+                # 计算：滞销数量清完天数
+                def calc_clear_days(row):
+                    d7 = row["7天日均"]
+                    stock = row["滞销库存合计"]
+                    if d7 <= 0:
+                        return None
+                    return stock / d7
+
+                df_high_storage_risk["滞销数量清完天数"] = df_high_storage_risk.apply(calc_clear_days, axis=1)
+
+                # 计算建议
+                def calc_suggest(row):
+                    days = row["滞销数量清完天数"]
+                    stock = row["滞销库存合计"]
+                    if pd.isna(days):
+                        return "7天日均为0，无法测算，请评估清货"
+                    if days > 14:
+                        target_daily = stock / 14
+                        return f"需提升日均至 {target_daily:.2f}，14天内清完这批滞销库存"
+                    else:
+                        return "维持现有7天日均即可"
+
+                df_high_storage_risk["建议"] = df_high_storage_risk.apply(calc_suggest, axis=1)
+
+                # 你指定的最终展示列
                 display_cols_high = [
                     "店铺", "MSKU", "品名", "记录时间",
                     "日均", "7天日均", "14天日均", "28天日均",
-                    "FBA+AWD+在途库存", "本地可用", "全部总库存", "预计FBA+AWD+在途用完时间",
-                    "预计总库存用完", "库存周转状态判断", "总库存周转天数120天内达标日均",
-                    "周转天数超过120天的滞销数量",
-                    "年份品清仓风险", "预计清完FBA+AWD+在途需要的日均", "清库存的目标日均", "FBA+AWD+在途滞销数量",
-                    "本地滞销数量", "总滞销库存",
-                    "预计总库存需要消耗天数", "预计用完时间比目标时间多出来的天数", "环比上周库年份品滞销风险变化",
-                    "是否年份品", "90-180天库龄数量", "181-270天库龄数量", "大于270天库龄数量"
+                    "90-180天库龄数量", "181-270天库龄数量", "大于270天库龄数量",
+                    "滞销数量清完天数", "建议", "滞销数量与上周对比变化"
                 ]
                 available_cols_high = [col for col in display_cols_high if col in df_high_storage_risk.columns]
                 table_data_high = df_high_storage_risk[available_cols_high].copy()
@@ -3553,44 +3580,27 @@ def main():
                     paginated_high = table_data_high.iloc[start_idx_high:end_idx_high].copy()
 
                     # 日期格式化
-                    date_cols_high = ["记录时间", "预计FBA+AWD+在途用完时间", "预计总库存用完"]
+                    date_cols_high = ["记录时间"]
                     for c in date_cols_high:
                         if c in paginated_high.columns:
                             paginated_high[c] = pd.to_datetime(paginated_high[c]).dt.strftime("%Y-%m-%d")
 
-                    # 年份品清仓风险着色
-                    if "年份品清仓风险" in paginated_high.columns:
-                        def fmt_status(x):
-                            if x == "非年份品（无目标日期风险）":
-                                return f"<span style='color:#808080; font-weight:bold;'>{x}</span>"
-                            return f"<span style='color:{STATUS_COLORS.get(x, '#000')}; font-weight:bold;'>{x}</span>"
-
-                        paginated_high["年份品清仓风险"] = paginated_high["年份品清仓风险"].apply(fmt_status)
-
-                    # 库存周转状态着色
-                    if "库存周转状态判断" in paginated_high.columns:
-                        paginated_high["库存周转状态判断"] = paginated_high["库存周转状态判断"].apply(
-                            lambda
-                                x: f"<span style='color:{TURNOVER_STATUS_COLORS.get(x, '#000')}; font-weight:bold;'>{x}</span>"
-                        )
-                    # 环比上周风险变化着色
-                    if "环比上周库年份品滞销风险变化" in paginated_high.columns:
-                        def fmt_change(x):
-                            if x == "改善":
-                                return "<span style='color:#2E8B57;font-weight:bold;'>改善</span>"
-                            elif x == "恶化":
-                                return "<span style='color:#DC143C;font-weight:bold;'>恶化</span>"
+                    # 对清完天数着色（可选，方便一眼识别风险）
+                    if "滞销数量清完天数" in paginated_high.columns:
+                        def fmt_days(val):
+                            if pd.isna(val):
+                                return "<span style='color:#888;font-weight:bold'>无测算</span>"
+                            if val > 14:
+                                return f"<span style='color:#DC143C;font-weight:bold'>{val:.2f}</span>"
                             else:
-                                return f"<span style='font-weight:bold;'>{x}</span>"
+                                return f"<span style='color:#2E8B57;font-weight:bold'>{val:.2f}</span>"
 
-                        paginated_high["环比上周库年份品滞销风险变化"] = paginated_high[
-                            "环比上周库年份品滞销风险变化"].apply(fmt_change)
+                        paginated_high["滞销数量清完天数"] = paginated_high["滞销数量清完天数"].apply(fmt_days)
 
-                    # =========【改动重点：外层滚动容器 + 浅红背景区分表格】=========
+                    # =========【外层滚动容器 + 浅橙背景区分表格】=========
                     table_html_raw = paginated_high.to_html(escape=False, index=False)
-                    # 外层div：横向滚动、浅红背景、圆角、内边距，和下方普通表格区分
                     scroll_wrapper = '''
-                    <div style="overflow-x:auto; padding:10px; background-color:#fff2f2; border-radius:8px; border:1px solid #ffcccc;">
+                    <div style="overflow-x:auto; padding:10px; background-color:#fff8e8; border-radius:8px; border:1px solid #ffddaa;">
                         {table_content}
                     </div>
                     '''.format(table_content=table_html_raw)
@@ -3614,14 +3624,14 @@ def main():
                     # ✨导出【全部高风险数据】而不是仅当前分页
                     csv_high_full = table_data_high.to_csv(index=False, encoding="utf-8-sig")
                     st.download_button(
-                        label="🔴下载高长期仓储风险SKU列表（全部）",
+                        label="🟠下载181天及以上库龄风险SKU列表（全部）",
                         data=csv_high_full,
-                        file_name="高长期仓储费风险SKU.csv",
+                        file_name="181天及以上库龄风险SKU.csv",
                         mime="text/csv",
                         key="download_high_risk"
                     )
                 else:
-                    st.success("✅ 当前没有【大于270天库龄数量>0】的SKU，无高额长期仓储费风险")
+                    st.success("✅ 当前没有【181天及以上库龄数量>0】的SKU，该类库龄风险为空")
 
             st.markdown("<br><br>", unsafe_allow_html=True)
             # ========== 产品列表（全量数据） ==========

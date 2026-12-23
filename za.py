@@ -3572,6 +3572,11 @@ def main():
                         return "维持现有7天日均即可"
 
                 df_high_storage_risk["建议"] = df_high_storage_risk.apply(calc_suggest, axis=1)
+                # 调试输出
+                st.write("上周店铺数据行数：", len(prev_store_data) if prev_store_data is not None else 0)
+                st.write("上周匹配到的 (店铺,MSKU) 数量：", len(prev_map))
+                # 抽查一条示例
+                st.write(prev_store_data.head(10))
 
                 # 计算：滞销数量与上周对比变化
                 def calc_week_change(row):

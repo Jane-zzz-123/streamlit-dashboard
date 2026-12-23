@@ -3536,17 +3536,22 @@ def main():
                 df_high_storage_risk = df[df["滞销库存合计"] > 0].copy()
 
                 # 和上方产品列表保持一致：取出当前选中店铺的上周数据
-                prev_store_data = None
+                prev_store_data = pd.DataFrame()
                 if prev_data_full is not None and not prev_data_full.empty:
                     prev_store_data = prev_data_full[prev_data_full["店铺"] == selected_store].copy()
-                    prev_store_data["181-270天库龄数量"] = prev_store_data["181-270天库龄数量"].fillna(0)
-                    prev_store_data["大于270天库龄数量"] = prev_store_data["大于270天库龄数量"].fillna(0)
-                    prev_store_data["上周滞销库存合计"] = prev_store_data["181-270天库龄数量"] + prev_store_data[
-                        "大于270天库龄数量"]
+                    # 【重点：在本段内兜底这两列，不改动外面函数】
+                    for col in ["181-270天库龄数量", "大于270天库龄数量"]:
+                        if col not in prev_store_data.columns:
+                            prev_store_data[col] = 0
+                    prev_store_data["181-270天库龄数量"] = prev_store_data["181-270天库龄数量"].fillna(0).astype(float)
+                    prev_store_data["大于270天库龄数量"] = prev_store_data["大于270天库龄数量"].fillna(0).astype(float)
+                    prev_store_data["上周滞销库存合计"] = (
+                            prev_store_data["181-270天库龄数量"] + prev_store_data["大于270天库龄数量"]
+                    )
 
                 # 构建【店铺+MSKU】复合key映射，防止跨店铺串号
                 prev_map = {}
-                if prev_store_data is not None and not prev_store_data.empty:
+                if not prev_store_data.empty:
                     prev_map = prev_store_data.set_index(["店铺", "MSKU"])["上周滞销库存合计"].to_dict()
 
                 # 计算：滞销数量清完天数
@@ -3573,7 +3578,7 @@ def main():
 
                 df_high_storage_risk["建议"] = df_high_storage_risk.apply(calc_suggest, axis=1)
                 # 调试输出
-                st.write("上周店铺数据行数：", len(prev_store_data) if prev_store_data is not None else 0)
+                st.write("上周店铺数据行数：", len(prev_store_data))
                 st.write("上周匹配到的 (店铺,MSKU) 数量：", len(prev_map))
                 # 抽查一条示例
                 st.write(prev_store_data.head(10))

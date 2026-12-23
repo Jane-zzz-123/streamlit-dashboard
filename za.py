@@ -83,7 +83,7 @@ STATUS_COLORS = {
     "高滞销风险": "#DC143C",                # 深红
     "非年份品（无目标日期风险）": "#808080"  # 灰色（区分非年份品）
 }
-TARGET_DATE = datetime(2026, 12, 15)  # 目标消耗完成日期
+TARGET_DATE = datetime(2026, 12, 25)  # 目标消耗完成日期
 END_DATE = datetime(2026, 12, 31)  # 预测截止日期
 # ========== 新增：库存周转状态的颜色映射（专门给新列用） ==========
 TURNOVER_STATUS_COLORS = {
@@ -2334,7 +2334,7 @@ def main():
         st.subheader("📋 库存风险判断说明")
         st.markdown("""
         #### 一、滞销风险分类（按预计消耗时间）
-        - **健康**：预计总库存用完时间 ≤ 2026年12月15日；
+        - **健康**：预计总库存用完时间 ≤ 2026年12月25日；
         - **低滞销风险**：预计用完时间超目标时间 0-10 天；
         - **中滞销风险**：预计用完时间超目标时间 10-20 天；
         - **高滞销风险**：预计用完时间超目标时间 > 20 天；
@@ -2352,9 +2352,9 @@ def main():
 
         #### 四、预计清完FBA+AWD+在途需要的日均说明
         > 含义：清空【FBA+AWD+在途库存】所需达成的每日销量
-        - **年份品**：以目标消耗完成日期2026‑12‑15为截止日；
-          预计清完FBA+AWD+在途需要的日均 = FBA+AWD+在途库存 ÷ 更新时间与2026‑12‑15的天数差
-        - **非年份品**：不使用2026‑12‑15目标日期，统一按90天计算：
+        - **年份品**：以目标消耗完成日期2026‑12‑25为截止日；
+          预计清完FBA+AWD+在途需要的日均 = FBA+AWD+在途库存 ÷ 更新时间与2026‑12‑25的天数差
+        - **非年份品**：不使用2026‑12‑25目标日期，统一按90天计算：
           预计清完FBA+AWD+在途需要的日均 = FBA+AWD+在途库存 ÷ 90
         """, unsafe_allow_html=False)
         st.subheader("数据加载中...")
@@ -3205,7 +3205,6 @@ def main():
                     margin=dict(t=50, b=20, l=20, r=20)
                 )
                 st.plotly_chart(fig_turnover_change, use_container_width=True)
-
             # ===================== 新增：全量商品周转风险汇总表核心函数 =====================
             # ===================== 新增：全量商品周转风险汇总表（匹配目标样式） =====================
             def create_turnover_summary_table(current_week_store_data, previous_week_store_data):
@@ -3398,19 +3397,16 @@ def main():
             if current_week_turnover_data is not None and not current_week_turnover_data.empty:
                 current_week_turnover_store = current_week_turnover_data[
                     current_week_turnover_data["店铺"] == selected_store].copy()
-
             # 获取上周全量商品数据
             previous_week_turnover_data = get_previous_week_turnover_data(df, selected_date)
             previous_week_turnover_store = None
             if previous_week_turnover_data is not None and not previous_week_turnover_data.empty:
                 previous_week_turnover_store = previous_week_turnover_data[
                     previous_week_turnover_data["店铺"] == selected_store].copy()
-
             # 生成并渲染匹配样式的周转风险汇总表
             turnover_summary_df = create_turnover_summary_table(current_week_turnover_store,
                                                                 previous_week_turnover_store)
             render_turnover_summary_table(turnover_summary_df)
-
             # ========== 库存消耗天数组合图 ==========
             st.subheader(f"{selected_store} 库存消耗天数分布（MSKU数+总滞销库存）")
             if not store_current_data_all.empty:
@@ -3518,14 +3514,11 @@ def main():
                     textfont=dict(size=10, weight="bold")
                 )
                 st.plotly_chart(fig_combined, use_container_width=True)
-
             # ============【完全新增，原有代码不动】🔴 高长期仓储费风险SKU（大于270天库龄数量 > 0，建议立即清货/弃置） ============
             st.subheader("🔴 高长期仓储费风险SKU（大于270天库龄数量 > 0，建议立即清货/弃置）")
-
             # 独立分页变量，不和老代码冲突
             if "high_risk_table_page" not in st.session_state:
                 st.session_state["high_risk_table_page"] = 1
-
             # ----- 复用上层已经权限+时间+店铺过滤完毕的 current_data_full，不写新的权限逻辑 -----
             # 防御判空，防止上层无数据时报错
             if current_data_full is None or current_data_full.empty:
@@ -3546,7 +3539,6 @@ def main():
                     "预计总库存需要消耗天数", "预计用完时间比目标时间多出来的天数", "环比上周库年份品滞销风险变化",
                     "是否年份品", "90-180天库龄数量", "181-270天库龄数量", "大于270天库龄数量"
                 ]
-
                 available_cols_high = [col for col in display_cols_high if col in df_high_storage_risk.columns]
                 table_data_high = df_high_storage_risk[available_cols_high].copy()
 
@@ -3581,7 +3573,6 @@ def main():
                             lambda
                                 x: f"<span style='color:{TURNOVER_STATUS_COLORS.get(x, '#000')}; font-weight:bold;'>{x}</span>"
                         )
-
                     # 环比上周风险变化着色
                     if "环比上周库年份品滞销风险变化" in paginated_high.columns:
                         def fmt_change(x):
@@ -3605,7 +3596,6 @@ def main():
                     '''.format(table_content=table_html_raw)
                     st.markdown(scroll_wrapper, unsafe_allow_html=True)
                     # =============================================================
-
                     # 分页按钮（完全独立，key加high_risk避免冲突）
                     colh1, colh2, colh3 = st.columns([1, 2, 1])
                     with colh1:
@@ -3655,7 +3645,6 @@ def main():
                 page_size=30,
                 table_id=f"store_{selected_store}"
             )
-
             # ========== 下载数据（全量） ==========
             if not store_current_data_all.empty:
                 existing_cols = [col for col in display_columns if col in store_current_data_all.columns]
@@ -3799,9 +3788,6 @@ def main():
         display_columns = [
             "MSKU", "品名", "店铺",
             "日均", "7天日均", "14天日均", "28天日均",
-            # "10月16-11月15日系数", "10月16-11月15日调整后日均",
-            # "11月16-30日系数", "11月16-30日调整后日均",
-            # "12月1-31日系数", "12月1-31日调整后日均",
             "FBA+AWD+在途库存", "本地可用",
             "全部总库存", "预计FBA+AWD+在途用完时间",
             "预计总库存用完", "库存周转状态判断", "总库存周转天数120天内达标日均","周转天数超过120天的滞销数量",
@@ -3819,9 +3805,6 @@ def main():
             expected_columns = [
                 "MSKU", "品名", "店铺", "记录时间",
                 "日均", "7天日均", "14天日均", "28天日均",
-                # "10月16-11月15日系数", "10月16-11月15日调整后日均",
-                # "11月16-30日系数", "11月16-30日调整后日均",
-                # "12月1-31日系数", "12月1-31日调整后日均",
                 "FBA+AWD+在途库存", "本地可用",
                 "全部总库存", "预计FBA+AWD+在途用完时间",
                 "预计总库存用完", "库存周转状态判断", "总库存周转天数120天内达标日均","周转天数超过120天的滞销数量",

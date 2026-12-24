@@ -9,6 +9,9 @@ FBA库存与在途衔接看板
 4. 侧边栏仅保留口径文字说明，全部交互控件删除；删除MSKU侧边筛选
 5. 适配3000+MSKU每日快照场景
 6. 修复断货预警清单：使用返回的events_df，和单选店铺筛选联动
+7. 新增 LOCAL_DATA_PATH 本地/共享盘数据源开关，支持迁移到常开电脑内网共享
+8. 在途判定口径分来源调整：海外仓>80天异常；FBA到货日=基准日先+7再按>60判定并备注
+9. 日均口径改为直接取「近14天日均」（兼容「近14天修正日均」列）
 """
 import math
 from datetime import date, datetime
@@ -28,6 +31,9 @@ except Exception:  # pragma: no cover
 GITHUB_RAW_URL = (
     "https://raw.githubusercontent.com/Jane-zzz-123/streamlit-dashboard/main/kucundate.xlsx"
 )
+#: 本地 / 公司共享盘数据源（迁移到常开电脑后填写；留空字符串则回退 GitHub 远程源）
+#: 示例：r"D:\库存看板\kucundate.xlsx" 或 r"\\服务器IP\共享名\kucundate.xlsx"
+LOCAL_DATA_PATH = r""
 #: 各 sheet 名（注意中文与连字符，严格与源文件一致）
 SHEET_TARGET = "需要分析的MSKU"
 SHEET_DAY = "补货建议-当日"
@@ -35,10 +41,17 @@ SHEET_FBA = "补货建议-FBA在途"
 SHEET_OW = "补货建议-海外仓在途"
 SHEET_SALE = "MSKU-销量数据"
 
-#: 默认三档加权权重（近28天 / 近14天 / 近7天）
+#: 历史三档加权权重（已停用，保留仅为兼容旧调用）
 DEFAULT_WEIGHTS = (0.2, 0.3, 0.5)
-#: 默认异常阈值：运输时长 > 该天数判异常（天）
+#: 日均口径：直接取近14天日均（兼容旧表的「近14天修正日均」列名）
+DAILY_COL_CANDIDATES = ("近14天日均", "近14天修正日均")
+DAILY_METRIC_LABEL = "近14天日均"
+#: FBA 在途异常阈值：运输时长 > 该天数判异常（天）
 DEFAULT_THRESHOLD_DAYS = 60
+#: 海外仓在途异常阈值：运输时长 > 该天数判异常（天）
+DEFAULT_OW_THRESHOLD_DAYS = 80
+#: FBA 预计到货时间=基准日时的顺延天数
+FBA_BASE_DATE_SHIFT_DAYS = 7
 #: 库存口径选项
 STOCK_MODE_FBA_OW = "FBA库存+海外仓可用"
 STOCK_MODE_FBA_ONLY = "仅FBA库存"
@@ -65,9 +78,12 @@ def load_workbook(source=None):
         键为 SHEET_* 常量，值为对应 DataFrame。
     """
     if source is None:
-        resp = requests.get(GITHUB_RAW_URL, timeout=30)
-        resp.raise_for_status()
-        source = BytesIO(resp.content)
+        if LOCAL_DATA_PATH:
+            source = LOCAL_DATA_PATH
+        else:
+            resp = requests.get(GITHUB_RAW_URL, timeout=30)
+            resp.raise_for_status()
+            source = BytesIO(resp.content)
     target = pd.read_excel(source, sheet_name=SHEET_TARGET)
     day = pd.read_excel(source, sheet_name=SHEET_DAY)
     fba = pd.read_excel(source, sheet_name=SHEET_FBA)
@@ -88,17 +104,10 @@ def _to_dt(series):
 
 
 # =====================================================================
-# 三、权重与加权日均（纯函数）
+# 三、日均计算（纯函数）
 # =====================================================================
 def normalize_weights(w28, w14, w7):
-    """对三档权重做归一化。
-    默认口径：用户输入权重和不为 1 时，按 w_i / sum 归一化后使用。
-    所有权重之和 <= 0 时，等权 1/3 兜底。
-    返回
-    ----
-    (tuple[float, float, float], bool)
-        归一化后的权重；是否发生过归一化（原始权重和 != 1）。
-    """
+    """[已停用，保留兼容] 原三档权重归一化。当前口径直接取近14天日均。"""
     raw = [float(w28), float(w14), float(w7)]
     total = sum(raw)
     if total <= 0:
@@ -108,15 +117,13 @@ def normalize_weights(w28, w14, w7):
     return tuple(norm), normalized
 
 
-def calc_weighted_daily(sale_row, weights):
-    """计算单 MSKU 的加权日均。
-    口径：加权日均 = w28*近28天修正日均 + w14*近14天修正日均 + w7*近7天修正日均。
+def calc_daily_14(sale_row):
+    """计算单 MSKU 的日均：直接取「近14天日均」（兼容「近14天修正日均」列）。
+
     参数
     ----
     sale_row : dict | pandas.Series | None
         销量表该行；None 表示无销量记录（缺失）。
-    weights : tuple
-        归一化后的三档权重。
     返回
     ----
     (float | None, bool)
@@ -130,29 +137,45 @@ def calc_weighted_daily(sale_row, weights):
         val = sale_row.get(col) if hasattr(sale_row, "get") else getattr(sale_row, col, np.nan)
         return pd.to_numeric(val, errors="coerce")
 
-    v28 = _num("近28天修正日均")
-    v14 = _num("近14天修正日均")
-    v7 = _num("近7天修正日均")
-    if any(pd.isna(v) for v in (v28, v14, v7)):
-        return None, True
-    daily = weights[0] * v28 + weights[1] * v14 + weights[2] * v7
-    if daily is None or not np.isfinite(daily) or daily <= 0:
-        # 日均为 0 / 非有限值：标记缺失/为0，不参与除法。
-        return 0.0, True
-    return float(daily), False
+    for col in DAILY_COL_CANDIDATES:
+        v = _num(col)
+        if pd.isna(v):
+            continue
+        if not np.isfinite(v) or v <= 0:
+            # 日均为 0 / 非有限值：标记缺失/为0，不参与除法。
+            return 0.0, True
+        return float(v), False
+    return None, True
+
+
+def calc_weighted_daily(sale_row, weights=None):
+    """[已停用，保留兼容] 转调 calc_daily_14，忽略 weights 参数。"""
+    return calc_daily_14(sale_row)
 
 
 # =====================================================================
 # 四、行级异常判定（纯函数）
 # =====================================================================
 def flag_inbound(df, source, base_date, threshold=DEFAULT_THRESHOLD_DAYS,
+                 ow_threshold=DEFAULT_OW_THRESHOLD_DAYS,
                  arrival_col=None, ship_col=None, order_col=None):
-    """对在途明细逐行做异常判定。
-    口径（行级判定，默认口径，阈值可在侧边栏调整）：
-      - FBA 行：(预计可售时间 - 发货时间).days > 阈值，或 预计可售时间.date()==基准日 → 异常；
-      - 海外仓行：(预计到货时间 - 发货时间).days > 阈值，或 预计到货时间.date()==基准日 → 异常；
-      - 发货时间缺失(NaT)：跳过时长条件，仅按「到货日期==基准日」判定，并在原因中注明；
-      - 一行可能有多个原因，用分号连接；否则原因记为「正常」。
+    """对在途明细逐行做异常判定（按来源区分口径）。
+
+    口径（行级判定，全部固定）：
+      - 海外仓（补货建议-海外仓在途）：
+          (预计到货时间 - 发货时间).days > 80 → 异常，否则正常；
+          不再使用「预计到货日=基准日」作为异常条件。
+      - FBA（补货建议-FBA在途）：
+          ① 预计到货时间（预计可售时间）== 基准日：
+             先对预计到货时间 +7 天（到货时间列同步顺延），再按 +7 后运输时长判定：
+               +7 后运输时长 > 60 → 异常，备注「预计到货时间+7的运输时长>60」；
+               +7 后运输时长 <= 60 → 正常，额外备注「预计到货时间+7的运输时长<=60」。
+          ② 预计到货时间 != 基准日：
+             运输时长 > 60 → 异常，否则正常。
+      - 发货时间缺失(NaT)：无法计算运输时长；FBA 且到货日=基准日时无法验证 +7 时长，
+        标记异常并注明；其余情况跳过时长条件，原因中注明。
+      - 原因列可能带额外备注，正常/异常一律以「是否异常」布尔列为准。
+
     参数
     ----
     df : DataFrame
@@ -162,49 +185,78 @@ def flag_inbound(df, source, base_date, threshold=DEFAULT_THRESHOLD_DAYS,
     base_date : date | datetime | Timestamp
         基准日。
     threshold : int
-        异常阈值天数。
+        FBA 异常阈值天数（默认 60）。
+    ow_threshold : int
+        海外仓异常阈值天数（默认 80）。
     arrival_col, ship_col, order_col : str
         到货时间列 / 发货时间列 / 单号列名（不传时按 FBA / 海外仓默认值）。
+
     返回
     ----
     DataFrame
-        追加列：来源、发货时间、到货时间、运输时长(天)、是否异常、异常原因。
+        追加列：来源、发货时间、原始到货时间、到货时间、运输时长(天)、
+        +7后运输时长(天)、是否异常、异常原因。
     """
     arrival_col = arrival_col or ("预计可售时间" if source == "FBA" else "预计到货时间")
     ship_col = ship_col or "发货时间"
     order_col = order_col or ("货件单号" if source == "FBA" else "单据号")
     out = df.copy()
     out["发货时间"] = _to_dt(out[ship_col])
-    out["到货时间"] = _to_dt(out[arrival_col])
+    out["原始到货时间"] = _to_dt(out[arrival_col])
     base = pd.Timestamp(base_date).normalize()
     reasons = []
     is_abnormal = []
     durations = []
+    adj_durations = []
+    arrival_dates = []
     for _, row in out.iterrows():
         ship_t = row["发货时间"]
-        arr_t = row["到货时间"]
+        arr_t = row["原始到货时间"]
         row_reasons = []
-        if pd.isna(ship_t):
-            # 发货时间缺失：跳过时长条件，仅按到货日判定。
-            duration = np.nan
-            long_flag = False
+        abnormal = False
+        duration = np.nan
+        adj_duration = np.nan
+        new_arrival = arr_t
+        arrive_is_base = (not pd.isna(arr_t)) and (arr_t.normalize() == base)
+
+        if source == "FBA" and arrive_is_base:
+            # 到货日=基准日：先 +7，顺延后的日期同步用于后续衔接模拟
+            new_arrival = arr_t.normalize() + pd.Timedelta(days=FBA_BASE_DATE_SHIFT_DAYS)
+            if pd.isna(ship_t):
+                row_reasons.append("发货时间缺失，无法计算预计到货时间+7的运输时长")
+                abnormal = True
+            else:
+                duration = (arr_t.normalize() - ship_t.normalize()).days
+                adj_duration = (new_arrival - ship_t.normalize()).days
+                if adj_duration > threshold:
+                    abnormal = True
+                    row_reasons.append(f"预计到货时间+7的运输时长{int(adj_duration)}天>{threshold}")
+                else:
+                    abnormal = False
+                    row_reasons.append("正常")
+                    row_reasons.append(f"预计到货时间+7的运输时长{int(adj_duration)}天<={threshold}")
+        elif pd.isna(ship_t):
             row_reasons.append("发货时间缺失，仅按到货日判定")
         else:
             duration = (arr_t.normalize() - ship_t.normalize()).days if not pd.isna(arr_t) else np.nan
-            long_flag = (not pd.isna(duration)) and duration > threshold
-            if long_flag:
-                row_reasons.append(f"运输时长{int(duration)}天>{threshold}")
-        arrive_flag = (not pd.isna(arr_t)) and (arr_t.normalize() == base)
-        if arrive_flag:
-            label = "预计可售日=基准日" if source == "FBA" else "预计到货日=基准日"
-            row_reasons.append(label)
-        abnormal = bool(long_flag or arrive_flag)
+            eff_threshold = ow_threshold if source == "海外仓" else threshold
+            if not pd.isna(duration) and duration > eff_threshold:
+                abnormal = True
+                row_reasons.append(f"运输时长{int(duration)}天>{eff_threshold}")
+            else:
+                row_reasons.append("正常")
+
         reasons.append("；".join(row_reasons) if row_reasons else "正常")
         is_abnormal.append(abnormal)
         durations.append(duration)
+        adj_durations.append(adj_duration)
+        arrival_dates.append(new_arrival)
+
     out["来源"] = source
     out["单号"] = out[order_col].astype(str)
+    out["到货时间"] = arrival_dates
     out["运输时长(天)"] = durations
+    out["+7后运输时长(天)"] = adj_durations
     out["是否异常"] = is_abnormal
     out["异常原因"] = reasons
     return out
@@ -446,7 +498,7 @@ def max_sustainable_daily(stock0, batches, base_date):
 # =====================================================================
 # 七、结果组装（纯函数）
 # =====================================================================
-def build_results(workbook, base_date, threshold, stock_mode, weights):
+def build_results(workbook, base_date, threshold, stock_mode, weights=None):
     """组装 MSKU 结果明细、断货事件、正常批次、异常明细四张表。
     参数
     ----
@@ -469,9 +521,10 @@ def build_results(workbook, base_date, threshold, stock_mode, weights):
     target_mskus = [str(x) for x in target["MSKU"].tolist()]
     day_idx = day.set_index(day["MSKU"].astype(str))
     sale_idx = sale.set_index(sale["MSKU"].astype(str))
-    # 行级异常判定
+    # 行级异常判定（FBA 60天 / 海外仓 80天）
     fba_flag = flag_inbound(fba, "FBA", base_date, threshold=threshold)
-    ow_flag = flag_inbound(ow, "海外仓", base_date, threshold=threshold)
+    ow_flag = flag_inbound(ow, "海外仓", base_date, threshold=threshold,
+                           ow_threshold=DEFAULT_OW_THRESHOLD_DAYS)
     # 批次聚合（仅正常行参与衔接）
     batch_df = aggregate_batches(fba_flag, ow_flag, only_normal=True)
     result_rows = []
@@ -491,7 +544,7 @@ def build_results(workbook, base_date, threshold, stock_mode, weights):
             stock0 = fba_stock
         else:
             stock0 = fba_stock + ow_avail
-        daily, daily_missing = calc_weighted_daily(sale_row, weights)
+        daily, daily_missing = calc_daily_14(sale_row)
         # 该 MSKU 的正常 / 异常在途
         fba_sub = fba_flag[fba_flag["MSKU"].astype(str) == msku]
         ow_sub = ow_flag[ow_flag["MSKU"].astype(str) == msku]
@@ -526,7 +579,7 @@ def build_results(workbook, base_date, threshold, stock_mode, weights):
             "海外仓可用": ow_avail,
             "现有库存": stock0,
             "现有库存构成": stock_composition,
-            "加权日均": (0.0 if daily_missing else round(daily, 2)),
+            "近14天日均": (0.0 if daily_missing else round(daily, 2)),
             "日均缺失/为0": daily_missing,
             "FBA+AWD库存预计用完时间": depletion_date,
             "正常批次数": len(batches),
@@ -577,10 +630,12 @@ def build_results(workbook, base_date, threshold, stock_mode, weights):
         "meta": {
             "base_date_real": pd.Timestamp(base_date).normalize(),
             "threshold": threshold,
+            "ow_threshold": DEFAULT_OW_THRESHOLD_DAYS,
+            "fba_base_date_shift_days": FBA_BASE_DATE_SHIFT_DAYS,
             "stock_mode": stock_mode,
             "arrival_mode": ARRIVAL_MODE_RESET,
             "arrival_mode_label": ARRIVAL_MODE_LABELS[ARRIVAL_MODE_RESET],
-            "weights": weights,
+            "daily_metric": DAILY_METRIC_LABEL,
         },
     }
 
@@ -600,11 +655,13 @@ def _download_excel_bundle(results):
         meta = results.get("meta", {})
         meta_rows = [
             ["基准日", pd.Timestamp(meta.get("base_date_real")).date() if meta.get("base_date_real") is not None else ""],
-            ["异常阈值天数", meta.get("threshold", "")],
+            ["FBA异常阈值天数", meta.get("threshold", "")],
+            ["海外仓异常阈值天数", meta.get("ow_threshold", "")],
+            ["FBA预计到货日=基准日顺延天数", meta.get("fba_base_date_shift_days", "")],
             ["库存口径", meta.get("stock_mode", "")],
             ["到货后库存口径", meta.get("arrival_mode_label", "")],
             ["到货后库存口径(代码)", meta.get("arrival_mode", "")],
-            ["加权权重(28/14/7)", "/".join(f"{w:.3f}" for w in meta.get("weights", ()))],
+            ["日均口径", meta.get("daily_metric", "")],
         ]
         pd.DataFrame(meta_rows, columns=["参数", "值"]).to_excel(
             writer, sheet_name="口径元信息", index=False)
@@ -620,13 +677,14 @@ def _render_sidebar(base_date):
     st.sidebar.markdown(f"""
 > **基准日：{base_date}（最新库存时间，不支持历史回放）**
 
-**📊日均加权计算口径【固定】**
-- 加权日均 = w28*近28天修正日均 + w14*近14天修正日均 + w7*近7天修正日均
-- 固定权重：近28天=0.2 / 近14天=0.3 / 近7天=0.5
+**📊日均计算口径【固定】**
+- 直接取销量表「近14天日均」（兼容「近14天修正日均」），不再做三档加权
 
 **🚚在途货件判定口径【固定】**
-1. 运输时长>60天 →标记异常
-2. 预计到货时间等于基准日 →标记异常
+1. 海外仓（补货建议-海外仓在途）：运输时长 > 80 天 → 标记异常
+2. FBA（补货建议-FBA在途）：
+   - 预计到货时间（预计可售时间）= 基准日：先 +7 天再算运输时长；+7 后 > 60 天 → 异常（备注「预计到货时间+7的运输时长>60」）；≤ 60 天 → 正常（额外备注「预计到货时间+7的运输时长<=60」）
+   - 预计到货时间 ≠ 基准日：运输时长 > 60 天 → 异常
 3. 异常货件**不参与库存衔接模拟**，不视作可接上库存
 
 **📦到货后库存模拟规则【固定 reset重置模式】**
@@ -636,11 +694,9 @@ def _render_sidebar(base_date):
 **📦库存计算口径【固定】**
 > 初始可用库存 = FBA库存 + 海外仓可用库存
 """)
-    weights = DEFAULT_WEIGHTS
     threshold = DEFAULT_THRESHOLD_DAYS
     stock_mode = STOCK_MODE_FBA_OW
     return {
-        "weights": weights,
         "threshold": int(threshold),
         "stock_mode": stock_mode,
     }
@@ -719,9 +775,16 @@ def main():
     base_date = date.today()
     cfg = _render_sidebar(base_date)
 
-    @st.cache_data(ttl=3600, show_spinner="正在加载 GitHub 数据…")
+    spinner = "正在加载本地库存数据…" if LOCAL_DATA_PATH else "正在加载 GitHub 数据…"
+    cache_ttl = 30 if LOCAL_DATA_PATH else 3600
+
+    @st.cache_data(ttl=cache_ttl, show_spinner=spinner)
     def _load_github():
         return load_workbook(None)
+
+    if st.button("🔄 刷新数据（覆盖 Excel 后点此立即生效）"):
+        st.cache_data.clear()
+        st.rerun()
 
     try:
         workbook = _load_github()
@@ -735,7 +798,6 @@ def main():
         base_date=base_date,
         threshold=cfg["threshold"],
         stock_mode=cfg["stock_mode"],
-        weights=cfg["weights"],
     )
     result_df = results["result_df"]
     events_df = results["events_df"]
@@ -774,7 +836,7 @@ def main():
         for _, row in stockout_df.iterrows():
             msku = row["MSKU"]
             name = row["品名"]
-            daily_avg = row.get("加权日均", 0.0)
+            daily_avg = row.get("近14天日均", 0.0)
             st.error(f"【断货】{msku}｜{name}｜按照日均{daily_avg:.2f}")
 
             sub_events = filtered_events[filtered_events["MSKU"] == msku]
@@ -803,7 +865,7 @@ def main():
     )
     show_cols = [
         "MSKU", "店铺", "品名", "FBA库存", "可售", "海外仓可用",
-        "现有库存", "加权日均", "FBA+AWD库存预计用完时间",
+        "现有库存", "近14天日均", "FBA+AWD库存预计用完时间",
         "正常批次数", "正常批次在途数量",
         "异常批次数", "异常批次在途数量",
         "FBA+AWD+在途预计用完时间",
@@ -855,7 +917,7 @@ def main():
             st.markdown(f"**当前选中：{row['MSKU']}｜{row['品名']}**")
             d1, d2, d3, d4 = st.columns(4)
             d1.metric("现有库存", row["现有库存"], help=f"构成：{row.get('现有库存构成', '')}")
-            d2.metric("加权日均", row["加权日均"])
+            d2.metric("近14天日均", row["近14天日均"])
             d3.metric("断货次数", row["断货次数"])
             d4.metric("状态", row["状态"])
 
@@ -875,13 +937,13 @@ def main():
             st.markdown("**在途明细**")
             detail_sub = inbound_detail[inbound_detail["MSKU"] == drill_msku].copy()
             detail_sub["到货时间"] = pd.to_datetime(detail_sub["到货时间"], errors="coerce")
-            df_normal = detail_sub[detail_sub["异常原因"] == "正常"].sort_values("到货时间", ascending=True)
-            df_abnormal = detail_sub[detail_sub["异常原因"] != "正常"].sort_values("到货时间", ascending=True)
+            df_normal = detail_sub[~detail_sub["是否异常"]].sort_values("到货时间", ascending=True)
+            df_abnormal = detail_sub[detail_sub["是否异常"]].sort_values("到货时间", ascending=True)
             detail_sub_sorted = pd.concat([df_normal, df_abnormal], ignore_index=True)
 
             detail_cols = [
-                "来源", "单号", "数量", "发货时间", "到货时间",
-                "运输时长(天)", "异常原因", "是否参与衔接",
+                "来源", "单号", "数量", "发货时间", "原始到货时间", "到货时间",
+                "运输时长(天)", "+7后运输时长(天)", "异常原因", "是否参与衔接",
             ]
             st.dataframe(detail_sub_sorted[detail_cols], use_container_width=True, height=260, hide_index=True)
 
